@@ -115,11 +115,12 @@ document.addEventListener('DOMContentLoaded', () => {
   // Where the browser lets us declare media playback (navigator.audioSession,
   // Safari 16.4+ — see initAudioContext) the album keeps playing locked, so the
   // screen may sleep like with any music app, saving battery. Everywhere else
-  // (Android, older iOS) it stays exactly as before. iOS Chrome/Firefox/Edge/Opera
-  // are excluded: they expose the same WebKit API, but whether their app shell
-  // allows background audio is untested.
+  // (Android, older iOS) it stays exactly as before. iOS Chrome and Firefox were
+  // checked and play on locked (2026-11-30). iOS Edge and Opera are excluded:
+  // they expose the same WebKit API, but whether their app shell allows
+  // background audio is untested.
   const playsWhenLocked = !!navigator.audioSession &&
-    !/CriOS|FxiOS|EdgiOS|OPiOS/.test(navigator.userAgent);
+    !/EdgiOS|OPiOS/.test(navigator.userAgent);
   noSleep = playsWhenLocked ? null : new NoSleep();
 
   initSession();
