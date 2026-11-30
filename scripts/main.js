@@ -519,6 +519,9 @@ function updatePlayButton() {
   }
   if ('mediaSession' in navigator) {
     navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+    // iOS binds the lock-screen buttons when audio actually starts; handlers
+    // registered at page load alone left Next greyed out. Re-register on play.
+    if (isPlaying) setUpMediaSession();
   }
 }
 
