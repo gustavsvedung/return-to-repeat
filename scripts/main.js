@@ -111,7 +111,16 @@ const creditsWindow = document.getElementById('credits-window');
 // --- Initialization ---
 
 document.addEventListener('DOMContentLoaded', () => {
-  noSleep = new NoSleep();
+  // NoSleep kept the screen on because a locked phone used to cut the audio.
+  // Where the browser lets us declare media playback (navigator.audioSession,
+  // Safari 16.4+ — see initAudioContext) the album keeps playing locked, so the
+  // screen may sleep like with any music app, saving battery. Everywhere else
+  // (Android, older iOS) it stays exactly as before. iOS Chrome/Firefox/Edge/Opera
+  // are excluded: they expose the same WebKit API, but whether their app shell
+  // allows background audio is untested.
+  const playsWhenLocked = !!navigator.audioSession &&
+    !/CriOS|FxiOS|EdgiOS|OPiOS/.test(navigator.userAgent);
+  noSleep = playsWhenLocked ? null : new NoSleep();
 
   initSession();
   incrementVisitCount();
@@ -501,7 +510,7 @@ async function togglePlayback() {
   if (isPlaying) {
     // Fade out then pause — prevents click
     await stemPlayer.fadeOutAndStop(50);
-    noSleep.disable();
+    if (noSleep) noSleep.disable();
     stopListenTimer();
     stopVuMeter();
   } else {
@@ -706,7 +715,7 @@ async function stopPlayback(fade = true) {
   stopVuMeter();
   // Reset master effects so they don't carry over to the next track
   setEffectIntensity('bitcrusher', 0);
-  noSleep.disable();
+  if (noSleep) noSleep.disable();
   updatePlayButton();
 }
 
