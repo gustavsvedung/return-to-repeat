@@ -262,8 +262,15 @@ function updateTrackDisplay(trackIndex) {
 
   const locked = track.isLocked(signals);
 
-  // Select variation now so controls render immediately (before play)
-  currentVariation = track.selectVariation ? track.selectVariation(signals) : null;
+  // Select variation now so controls render immediately (before play). If this
+  // track is already preloaded, keep the variation that was preloaded — rolling
+  // again could pick B for the controls and analytics while A is what plays.
+  const preloadedVariation = preloader.variationFor(track.id);
+  if (preloadedVariation !== undefined) {
+    currentVariation = preloadedVariation;
+  } else {
+    currentVariation = track.selectVariation ? track.selectVariation(signals) : null;
+  }
 
   trackTitle.textContent = track.title;
   updateMediaMetadata(track);
@@ -402,7 +409,7 @@ async function loadAndPlayTrack(trackIndex) {
     const audioFiles = track.getAudioFiles(currentVariation);
 
     // Check if we have a preloaded player for this track
-    const preloaded = preloader.getPreloaded(track.id);
+    const preloaded = preloader.getPreloaded(track.id, currentVariation);
     let newStemPlayer;
     if (preloaded) {
       newStemPlayer = preloaded;
@@ -1331,7 +1338,7 @@ function preloadNextTrack() {
   const variation = nextTrack.selectVariation ? nextTrack.selectVariation(signals) : null;
   const audioFiles = nextTrack.getAudioFiles(variation);
 
-  preloader.preload(nextTrack.id, audioFiles);
+  preloader.preload(nextTrack.id, audioFiles, variation);
 }
 
 // --- VU Meter ---

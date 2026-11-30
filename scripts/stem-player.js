@@ -832,19 +832,23 @@ export class TrackPreloader {
   constructor() {
     this.preloadedPlayer = null;
     this.preloadedTrackId = null;
+    this.preloadedVariation = null;
   }
 
   /**
    * Start preloading a track's audio
    * @param {number} trackId
    * @param {Object} audioFiles
+   * @param {string|null} variation - The variation these files are, so the
+   *   player can show and report the one that will actually be heard
    */
-  async preload(trackId, audioFiles) {
+  async preload(trackId, audioFiles, variation = null) {
     if (this.preloadedPlayer) {
       this.preloadedPlayer.dispose();
     }
 
     this.preloadedTrackId = trackId;
+    this.preloadedVariation = variation;
     this.preloadedPlayer = new StemPlayer();
 
     try {
@@ -858,11 +862,29 @@ export class TrackPreloader {
   }
 
   /**
+   * The variation preloaded (or preloading) for this track, or undefined if
+   * there's no preload for it. Lets the display adopt the variation that is
+   * already in memory instead of rolling a new one that won't match the audio.
+   * @param {number} trackId
+   * @returns {string|null|undefined}
+   */
+  variationFor(trackId) {
+    return (this.preloadedPlayer && this.preloadedTrackId === trackId) ? this.preloadedVariation : undefined;
+  }
+
+  /**
    * Get preloaded player if available for this track
    * @param {number} trackId
+   * @param {string|null} variation - Only hand it back if it is this variation
    * @returns {StemPlayer|null}
    */
-  getPreloaded(trackId) {
+  getPreloaded(trackId, variation = null) {
+    // A preload of a different variation (e.g. a debug ?variation= override)
+    // would play the wrong audio — drop it and let the caller load fresh.
+    if (this.preloadedTrackId === trackId && this.preloadedVariation !== variation) {
+      this.dispose();
+      return null;
+    }
     // Only hand back a *fully loaded* preload. preloadedPlayer is set before its
     // audio finishes loading, so without the isLoaded check a fast skip onto a
     // still-preloading track gets a half-loaded player and start() silently bails.
