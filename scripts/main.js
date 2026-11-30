@@ -155,6 +155,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   setUpInstallInvite();
+  setUpMediaSession();
 
   // Fix 2: iOS suspends the audio context on interruption and never auto-resumes.
   // When that happens mid-playback, sync the UI to a paused state so the next Play
@@ -265,6 +266,7 @@ function updateTrackDisplay(trackIndex) {
   currentVariation = track.selectVariation ? track.selectVariation(signals) : null;
 
   trackTitle.textContent = track.title;
+  updateMediaMetadata(track);
   if (trackTagline) {
     // No tagline on the locked page; otherwise re-roll on every page load
     trackTagline.textContent = (!locked && track.getTagline) ? (track.getTagline(signals) || '') : '';
@@ -515,6 +517,9 @@ function updatePlayButton() {
   if (use) {
     use.setAttribute('href', isPlaying ? '#icon-pause' : '#icon-play');
   }
+  if ('mediaSession' in navigator) {
+    navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+  }
 }
 
 // --- Audio interruption handling (iOS suspends the context on interruption) ---
@@ -586,7 +591,7 @@ function showErrorState() {
 
 // --- Navigation ---
 
-async function handleNextClick() {
+async function handleNextClick({ skipLocked = false } = {}) {
   const wasPlaying = isPlaying || isLoading; // Treat "was loading" as "was playing"
 
   // Stop current playback (or cancel in-progress load)
@@ -594,6 +599,14 @@ async function handleNextClick() {
 
   setPreviousTrack(tracks[currentTrackIndex].id);
   currentTrackIndex = (currentTrackIndex + 1) % tracks.length;
+  // From the lock screen, landing on a locked track would just stop the music
+  // with nothing visible to explain why — step past it instead.
+  if (skipLocked) {
+    const lockSignals = resolveSignals();
+    for (let i = 0; i < tracks.length && tracks[currentTrackIndex].isLocked(lockSignals); i++) {
+      currentTrackIndex = (currentTrackIndex + 1) % tracks.length;
+    }
+  }
 
   updateTrackDisplay(currentTrackIndex);
 
@@ -1172,6 +1185,38 @@ function createStemSelectGroup(controls) {
   });
 
   return group;
+}
+
+// --- Lock screen / Control Center ---
+
+// With the audio session set to 'playback' (see initAudioContext), iOS shows a
+// media player on the lock screen. These fill it in and wire its buttons to the
+// same paths as the on-screen transport. No progress bar on purpose: the tracks
+// loop with no end, so there is no position to show. No "previous" either — the
+// album only moves forward.
+function setUpMediaSession() {
+  if (!('mediaSession' in navigator)) return;
+  const ms = navigator.mediaSession;
+  const setHandler = (action, handler) => {
+    try { ms.setActionHandler(action, handler); } catch (e) { /* unsupported action */ }
+  };
+  setHandler('play', () => { if (!isPlaying) handlePlayClick(); });
+  setHandler('pause', () => { if (isPlaying) togglePlayback(); });
+  setHandler('nexttrack', () => handleNextClick({ skipLocked: true }));
+  setHandler('previoustrack', null);
+  setHandler('seekbackward', null);
+  setHandler('seekforward', null);
+  setHandler('seekto', null);
+}
+
+function updateMediaMetadata(track) {
+  if (!('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') return;
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: track.title,
+    artist: 'Gus By Heart',
+    album: 'Return to Repeat',
+    artwork: [{ src: new URL('icon-512.png', document.baseURI).href, sizes: '512x512', type: 'image/png' }]
+  });
 }
 
 // --- Listen Timer (for album completion tracking) ---
