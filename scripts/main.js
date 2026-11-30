@@ -417,26 +417,37 @@ async function loadAndPlayTrack(trackIndex) {
       }
     }
 
-    // Dispose previous player now that new one is ready
-    if (stemPlayer) {
-      stemPlayer.dispose();
-    }
-    stemPlayer = newStemPlayer;
-
+    let newSamplePlayer = null;
     if (track.getSamples) {
-      if (samplePlayer) {
-        samplePlayer.dispose();
-      }
-      samplePlayer = new SamplePlayer();
+      newSamplePlayer = new SamplePlayer();
       const sampleConfig = track.getSamples();
       // Support both old format (flat object) and new format ({ files, options })
       if (sampleConfig.files) {
-        await samplePlayer.load(sampleConfig.files, sampleConfig.options);
+        await newSamplePlayer.load(sampleConfig.files, sampleConfig.options);
       } else {
-        await samplePlayer.load(sampleConfig);
+        await newSamplePlayer.load(sampleConfig);
       }
-      if (loadGeneration !== thisGeneration) return; // Cancelled
+      if (loadGeneration !== thisGeneration) { // Cancelled
+        newSamplePlayer.dispose();
+        newStemPlayer.dispose();
+        return;
+      }
     }
+
+    // Swap in the new players only once everything is ready. Normally the old
+    // ones are already gone (stopPlayback ran first); after a lock-screen Next
+    // the old track is still playing, so fade it out here — see
+    // handleLockScreenNext for why it keeps playing until this point.
+    if (stemPlayer) {
+      if (stemPlayer.isPlaying) await stemPlayer.fadeOut(100);
+      stemPlayer.dispose();
+    }
+    stemPlayer = newStemPlayer;
+    if (samplePlayer) {
+      samplePlayer.dispose();
+    }
+    samplePlayer = newSamplePlayer;
+    setEffectIntensity('bitcrusher', 0);
 
     // Apply any control choices made before playback, then start
     applyControlIntent(stemPlayer);
@@ -1205,11 +1216,41 @@ function setUpMediaSession() {
   };
   setHandler('play', () => { if (!isPlaying) handlePlayClick(); });
   setHandler('pause', () => { if (isPlaying) togglePlayback(); });
-  setHandler('nexttrack', () => handleNextClick({ skipLocked: true }));
+  setHandler('nexttrack', handleLockScreenNext);
   setHandler('previoustrack', null);
   setHandler('seekbackward', null);
   setHandler('seekforward', null);
   setHandler('seekto', null);
+}
+
+/**
+ * Next from the lock screen. Unlike the on-screen button, the current track
+ * keeps playing while the next one loads, and is swapped out only when the new
+ * one is ready (in loadAndPlayTrack). With the phone locked, iOS keeps the page
+ * running only while it is making sound: stopping first, as the on-screen Next
+ * does, went silent and the next track never arrived.
+ */
+async function handleLockScreenNext() {
+  // Paused or nothing loaded: there's no sound to keep alive — same as on screen.
+  // (A second tap mid-load lands here with the old track still playing, and
+  // simply supersedes the first load.)
+  if (!isPlaying || !stemPlayer?.isPlaying) {
+    return handleNextClick({ skipLocked: true });
+  }
+
+  stopListenTimer();
+  stopPreloadTimer();
+  stopVuMeter();
+
+  setPreviousTrack(tracks[currentTrackIndex].id);
+  currentTrackIndex = (currentTrackIndex + 1) % tracks.length;
+  const lockSignals = resolveSignals();
+  for (let i = 0; i < tracks.length && tracks[currentTrackIndex].isLocked(lockSignals); i++) {
+    currentTrackIndex = (currentTrackIndex + 1) % tracks.length;
+  }
+
+  updateTrackDisplay(currentTrackIndex);
+  await loadAndPlayTrack(currentTrackIndex);
 }
 
 function updateMediaMetadata(track) {
