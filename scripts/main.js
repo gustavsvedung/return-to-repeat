@@ -72,6 +72,12 @@ let loadQueue = Promise.resolve();
 // (device unplugged, another app grabs audio, screen sleeps). We pause the UI
 // honestly and use this to attempt a resume when the page becomes visible again.
 let audioInterruptedWhilePlaying = false;
+// Whether that interruption began with the player on screen. Only then is it
+// auto-resumed: a pause pressed on the lock screen also arrives as an
+// interruption (iOS suspends the context itself, never calling our handlers),
+// and it always happens with the page hidden — resuming it on unlock would undo
+// the listener's pause.
+let interruptedWhileVisible = false;
 
 let stemPlayer = null;
 let samplePlayer = null;
@@ -162,6 +168,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // tap can resume it (initAudioContext in togglePlayback does the actual resume).
   onAudioContextStateChange((state) => {
     if (state !== 'running') handleAudioInterrupted();
+    else handleAudioResumedExternally();
   });
 
   // Fix 3: best-effort auto-resume when returning to the page after an interruption.
@@ -441,10 +448,9 @@ async function loadAndPlayTrack(trackIndex) {
       }
     }
 
-    // Swap in the new players only once everything is ready. Normally the old
-    // ones are already gone (stopPlayback ran first); after a lock-screen Next
-    // the old track is still playing, so fade it out here — see
-    // handleLockScreenNext for why it keeps playing until this point.
+    // Swap in the new players only once everything is ready. The old ones are
+    // normally already gone (stopPlayback ran first); if one is still playing,
+    // fade it rather than cut it.
     if (stemPlayer) {
       if (stemPlayer.isPlaying) await stemPlayer.fadeOut(100);
       stemPlayer.dispose();
@@ -537,9 +543,6 @@ function updatePlayButton() {
   }
   if ('mediaSession' in navigator) {
     navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
-    // iOS binds the lock-screen buttons when audio actually starts; handlers
-    // registered at page load alone left Next greyed out. Re-register on play.
-    if (isPlaying) setUpMediaSession();
   }
 }
 
@@ -552,6 +555,7 @@ function updatePlayButton() {
 function handleAudioInterrupted() {
   if (!isPlaying) return;
   audioInterruptedWhilePlaying = true;
+  interruptedWhileVisible = document.visibilityState === 'visible';
   isPlaying = false;
   stopVuMeter();
   stopListenTimer();
@@ -560,12 +564,29 @@ function handleAudioInterrupted() {
   console.log('Audio context interrupted — paused; tap Play to resume');
 }
 
+// The context came back to 'running' without us: Play pressed on the lock screen
+// after a lock-screen pause. The players were never stopped, so the sound just
+// continues — only our state needs to catch up (button, listen timer for album
+// completions). Limited to a hidden page because our own resumes (Play taps,
+// auto-resume on return) happen while visible and handle their own state.
+function handleAudioResumedExternally() {
+  if (!audioInterruptedWhilePlaying || isPlaying || !stemPlayer) return;
+  if (document.visibilityState !== 'hidden') return;
+  audioInterruptedWhilePlaying = false;
+  isPlaying = true;
+  startListenTimer(tracks[currentTrackIndex].id);
+  stopVuMeter();
+  startVuMeter();
+  updatePlayButton();
+  console.log('Audio context resumed from outside the page (lock screen)');
+}
+
 // Best-effort auto-resume when the page becomes visible again after an
 // interruption. Reliable on desktop/Android; iOS usually refuses a gestureless
 // resume, in which case this no-ops and the user's next Play tap recovers it
 // (via initAudioContext in togglePlayback). Guarded so it never throws.
 async function resumeAfterInterruption() {
-  if (!audioInterruptedWhilePlaying || isPlaying || !stemPlayer) return;
+  if (!audioInterruptedWhilePlaying || !interruptedWhileVisible || isPlaying || !stemPlayer) return;
   try {
     await initAudioContext();
     if (getAudioContextState() !== 'running') return; // iOS blocked it — wait for a tap
@@ -612,7 +633,7 @@ function showErrorState() {
 
 // --- Navigation ---
 
-async function handleNextClick({ skipLocked = false } = {}) {
+async function handleNextClick() {
   const wasPlaying = isPlaying || isLoading; // Treat "was loading" as "was playing"
 
   // Stop current playback (or cancel in-progress load)
@@ -620,14 +641,6 @@ async function handleNextClick({ skipLocked = false } = {}) {
 
   setPreviousTrack(tracks[currentTrackIndex].id);
   currentTrackIndex = (currentTrackIndex + 1) % tracks.length;
-  // From the lock screen, landing on a locked track would just stop the music
-  // with nothing visible to explain why — step past it instead.
-  if (skipLocked) {
-    const lockSignals = resolveSignals();
-    for (let i = 0; i < tracks.length && tracks[currentTrackIndex].isLocked(lockSignals); i++) {
-      currentTrackIndex = (currentTrackIndex + 1) % tracks.length;
-    }
-  }
 
   updateTrackDisplay(currentTrackIndex);
 
@@ -1211,10 +1224,16 @@ function createStemSelectGroup(controls) {
 // --- Lock screen / Control Center ---
 
 // With the audio session set to 'playback' (see initAudioContext), iOS shows a
-// media player on the lock screen. These fill it in and wire its buttons to the
-// same paths as the on-screen transport. No progress bar on purpose: the tracks
-// loop with no end, so there is no position to show. No "previous" either — the
-// album only moves forward.
+// media player on the lock screen. These fill in its title and artwork. No
+// progress bar on purpose: the tracks loop with no end, so there is no position
+// to show.
+//
+// The buttons: for Web Audio, iOS runs lock-screen play/pause itself by
+// suspending and resuming the context — our handlers are never called (seen in
+// Web Inspector, 2026-11-30). The state-change listeners in init keep us in step
+// instead. Next is greyed out because iOS shows it but never delivers it; making
+// it work would mean routing all output through an <audio> element. The
+// play/pause handlers stay for browsers that do call them.
 function setUpMediaSession() {
   if (!('mediaSession' in navigator)) return;
   const ms = navigator.mediaSession;
@@ -1223,41 +1242,11 @@ function setUpMediaSession() {
   };
   setHandler('play', () => { if (!isPlaying) handlePlayClick(); });
   setHandler('pause', () => { if (isPlaying) togglePlayback(); });
-  setHandler('nexttrack', handleLockScreenNext);
+  setHandler('nexttrack', null);
   setHandler('previoustrack', null);
   setHandler('seekbackward', null);
   setHandler('seekforward', null);
   setHandler('seekto', null);
-}
-
-/**
- * Next from the lock screen. Unlike the on-screen button, the current track
- * keeps playing while the next one loads, and is swapped out only when the new
- * one is ready (in loadAndPlayTrack). With the phone locked, iOS keeps the page
- * running only while it is making sound: stopping first, as the on-screen Next
- * does, went silent and the next track never arrived.
- */
-async function handleLockScreenNext() {
-  // Paused or nothing loaded: there's no sound to keep alive — same as on screen.
-  // (A second tap mid-load lands here with the old track still playing, and
-  // simply supersedes the first load.)
-  if (!isPlaying || !stemPlayer?.isPlaying) {
-    return handleNextClick({ skipLocked: true });
-  }
-
-  stopListenTimer();
-  stopPreloadTimer();
-  stopVuMeter();
-
-  setPreviousTrack(tracks[currentTrackIndex].id);
-  currentTrackIndex = (currentTrackIndex + 1) % tracks.length;
-  const lockSignals = resolveSignals();
-  for (let i = 0; i < tracks.length && tracks[currentTrackIndex].isLocked(lockSignals); i++) {
-    currentTrackIndex = (currentTrackIndex + 1) % tracks.length;
-  }
-
-  updateTrackDisplay(currentTrackIndex);
-  await loadAndPlayTrack(currentTrackIndex);
 }
 
 function updateMediaMetadata(track) {
