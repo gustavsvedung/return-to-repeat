@@ -889,6 +889,12 @@ export class TrackPreloader {
 let contextWarmed = false;
 
 export async function initAudioContext() {
+  // iOS plays Web Audio as "ambient" by default, which the silent switch mutes —
+  // first-time listeners took that for a broken player. Declaring it media
+  // playback (Safari 16.4+) makes it play like a music app: through the switch,
+  // and pausing other apps' audio. No-op where audioSession doesn't exist.
+  if (navigator.audioSession) navigator.audioSession.type = 'playback';
+
   if (Tone.getContext().state !== 'running') {
     await Tone.start();
     console.log('Audio context started');
